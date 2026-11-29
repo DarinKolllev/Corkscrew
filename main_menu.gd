@@ -1,5 +1,7 @@
 extends Control
 
+const SETTINGS_SCENE := preload("res://settings_menu.tscn")
+
 @export var level_scene: PackedScene   # drag world.tscn here in Inspector
 
 func _ready() -> void:
@@ -14,7 +16,7 @@ func _ready() -> void:
 	get_tree().paused = false
 	_wire("VBox/PlayBtn", _play)
 	_wire("VBox/ContinueBtn", _play)
-	_wire("VBox/SettingsBtn", func(): print("Settings TODO"))
+	_wire("VBox/SettingsBtn", _open_settings)
 	_wire("VBox/QuitBtn", func(): get_tree().quit())
 
 	var best := get_node_or_null("BestTime") as Label
@@ -34,6 +36,14 @@ func _wire(path: String, cb: Callable) -> void:
 	else:
 		push_warning("MainMenu: node not found at " + path)
 
+func _open_settings() -> void:
+	var s := SETTINGS_SCENE.instantiate()
+	add_child(s)
+	$VBox.visible = false
+	s.closed.connect(func() -> void:
+		$VBox.visible = true
+		$VBox/SettingsBtn.grab_focus())
+		
 func _play() -> void:
 	print(">>> Play clicked, loading world.tscn")
 	get_tree().change_scene_to_file("res://world.tscn")

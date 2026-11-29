@@ -69,6 +69,13 @@ func play_music(path: String, volume_db := -6.0) -> void:
 	_music.play()
 
 func _apply_volumes() -> void:
-	AudioServer.set_bus_volume_db(AudioServer.get_bus_index("Master"), linear_to_db(SaveManager.data.settings.master_volume))
-	AudioServer.set_bus_volume_db(AudioServer.get_bus_index("Music"),  linear_to_db(SaveManager.data.settings.music_volume))
-	AudioServer.set_bus_volume_db(AudioServer.get_bus_index("SFX"),    linear_to_db(SaveManager.data.settings.sfx_volume))
+	var s: Dictionary = SaveManager.data.settings
+	_set_bus_volume("Master", s.master_volume)
+	_set_bus_volume("Music", s.music_volume)
+	_set_bus_volume("SFX", s.sfx_volume)
+
+func _set_bus_volume(bus_name: String, linear: float) -> void:
+	var idx := AudioServer.get_bus_index(bus_name)
+	AudioServer.set_bus_mute(idx, linear <= 0.001)
+	AudioServer.set_bus_volume_db(idx, linear_to_db(maxf(linear, 0.001)))
+	SaveManager.settings_changed.connect(_apply_volumes)

@@ -187,6 +187,10 @@ text = "Main menu"
 layout_mode = 2
 text = "Quit game"
 
+[node name="SettingsBtn" type="Button" parent="PauseMenu/Panel/VBox" unique_id=547610823]
+layout_mode = 2
+text = "Settings"
+
 [node name="HUD" parent="." unique_id=957696854 instance=ExtResource("9_ioo17")]
 player_path = NodePath("../player")
 

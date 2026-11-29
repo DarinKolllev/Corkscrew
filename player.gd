@@ -19,7 +19,7 @@ extends CharacterBody3D
 @export var mantle_height := 1.6
 
 @export var fov_default := 90.0
-@export var fov_sprint := 100.0
+@export var fov_sprint_bonus := 10.0  
 @export var tilt_max_deg := 8.0
 @export var coyote_time := 0.14
 @export var jump_buffer := 0.18
@@ -72,12 +72,15 @@ var _is_dying := false
 
 func _ready() -> void:
 	Input.set_mouse_mode(Input.MOUSE_MODE_CAPTURED)
-	camera.fov = fov_default
 	_base_cam_pos = camera.position
-	mouse_sensitivity = SaveManager.data.settings.mouse_sensitivity
-	camera.fov = SaveManager.data.settings.fov
-	fov_default = SaveManager.data.settings.fov
+	_apply_settings()
+	camera.fov = fov_default
+	SaveManager.settings_changed.connect(_apply_settings)
 	_spawn_transform = global_transform
+
+func _apply_settings() -> void:
+	mouse_sensitivity = SaveManager.data.settings.mouse_sensitivity
+	fov_default = SaveManager.data.settings.fov
 
 func _input(e: InputEvent) -> void:
 	if e is InputEventMouseMotion and Input.get_mouse_mode() == Input.MOUSE_MODE_CAPTURED:
@@ -380,7 +383,7 @@ func update_camera_juice(delta: float, on_floor: bool, sprinting: bool) -> void:
 	camera.rotation.x = lerp(camera.rotation.x, _recoil_pitch, 10.0 * delta)
 	_recoil_pitch = lerp(_recoil_pitch, 0.0, 6.0 * delta)
 
-	var fov_target := fov_sprint if sprinting else fov_default
+	var fov_target := fov_default + (fov_sprint_bonus if sprinting else 0.0)
 	fov_target += _fov_kick
 	camera.fov = lerp(camera.fov, fov_target, 6.0 * delta)
 	_fov_kick = lerp(_fov_kick, 0.0, 5.0 * delta)
