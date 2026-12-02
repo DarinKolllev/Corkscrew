@@ -18,10 +18,13 @@ const DEFAULT_SETTINGS := {
 var data: Dictionary = {
 	"version": 1,
 	"unlocked_moves": ["run", "jump", "sprint", "slide"],
-	"levels": {},   # { "tutorial": {"completed": true, "best_time": 42.1, "best_score": 1200} }
+	"levels": {},   # { "tutorial": {"completed": true, "best_time": 42.1, "best_score": 1200,
+														 #  "last_time": 44.0, "last_score": 980, "runs": 3} }
 	"settings": DEFAULT_SETTINGS.duplicate(),
 	"stats": {
 		"total_playtime": 0.0,
+		"total_score": 0,
+		"total_runs": 0,
 		"moves_performed": {},   # { "vault_right": 12, "wallrun": 7, ... }
 	},
 }
@@ -68,19 +71,44 @@ func record_run(level_id: String, time: float, score: int) -> Dictionary:
 	if time < 2.0:
 		return {"new_best_time": false, "new_best_score": false, "rejected": true}
 	var lv: Dictionary = data.levels.get(level_id, {
-		"completed": false, "best_time": 99999.0, "best_score": 0
+		"completed": false, "best_time": 99999.0, "best_score": 0,
+		"last_time": 0.0, "last_score": 0, "runs": 0
 	})
+	# Backfill newer keys for older saves.
+	if not lv.has("last_time"): lv.last_time = 0.0
+	if not lv.has("last_score"): lv.last_score = 0
+	if not lv.has("runs"): lv.runs = 0
+
 	var new_time = time < lv.best_time
 	var new_score = score > lv.best_score
 	lv.completed = true
-	if new_time:  lv.best_time = time
+	lv.last_time = time
+	lv.last_score = score
+	lv.runs = int(lv.runs) + 1
+	if new_time: lv.best_time = time
 	if new_score: lv.best_score = score
 	data.levels[level_id] = lv
+
+	# Lifetime stats.
+	data.stats.total_score = int(data.stats.get("total_score", 0)) + score
+	data.stats.total_runs = int(data.stats.get("total_runs", 0)) + 1
+	data.stats.total_playtime = float(data.stats.get("total_playtime", 0.0)) + time
 	save()
 	return {"new_best_time": new_time, "new_best_score": new_score}
 
 func get_level_record(level_id: String) -> Dictionary:
-	return data.levels.get(level_id, {"completed": false, "best_time": 0.0, "best_score": 0})
+	return data.levels.get(level_id, {
+		"completed": false, "best_time": 0.0, "best_score": 0,
+		"last_time": 0.0, "last_score": 0, "runs": 0
+	})
+
+func get_lifetime_stats() -> Dictionary:
+	var st: Dictionary = data.stats
+	return {
+		"total_score": int(st.get("total_score", 0)),
+		"total_runs": int(st.get("total_runs", 0)),
+		"total_playtime": float(st.get("total_playtime", 0.0)),
+	}
 
 func count_move(move_id: String) -> void:
 	var m: Dictionary = data.stats.moves_performed
