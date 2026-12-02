@@ -19,15 +19,27 @@ func _ready() -> void:
 	_wire("VBox/SettingsBtn", _open_settings)
 	_wire("VBox/QuitBtn", func(): get_tree().quit())
 
-	var best := get_node_or_null("BestTime") as Label
+	var best := get_node_or_null("StatsPanel/StatsVBox/BestLine") as Label
+	var last := get_node_or_null("StatsPanel/StatsVBox/LastLine") as Label
+	var life := get_node_or_null("StatsPanel/StatsVBox/LifetimeLine") as Label
+	var rec: Dictionary = SaveManager.get_level_record("tutorial")
 	if best:
-		var rec: Dictionary = SaveManager.get_level_record("tutorial")
 		if rec.completed:
-			best.text = "Tutorial  —  best %.2fs   score %d" % [rec.best_time, rec.best_score]
+			best.text = "Tutorial — best %.2fs  •  high score %d" % [rec.best_time, rec.best_score]
 		else:
-			best.text = "Tutorial  —  not completed"
-		var cont := get_node_or_null("VBox/ContinueBtn") as Button
-		if cont: cont.disabled = not rec.completed
+			best.text = "Tutorial — not completed"
+	if last:
+		var lt: float = rec.get("last_time", 0.0)
+		var ls: int = int(rec.get("last_score", 0))
+		if lt > 0.0:
+			last.text = "Last run: %.2fs  •  %d pts  (run #%d)" % [lt, ls, int(rec.get("runs", 1))]
+		else:
+			last.text = "Last run: —"
+	if life:
+		var st: Dictionary = SaveManager.get_lifetime_stats()
+		life.text = "Lifetime: %d pts across %d runs" % [st.total_score, st.total_runs]
+	var cont := get_node_or_null("VBox/ContinueBtn") as Button
+	if cont: cont.disabled = not rec.completed
 
 func _wire(path: String, cb: Callable) -> void:
 	var btn := get_node_or_null(path) as Button

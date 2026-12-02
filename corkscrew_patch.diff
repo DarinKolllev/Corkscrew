@@ -1,0 +1,407 @@
+diff --git a/main_menu.gd b/main_menu.gd
+--- a/main_menu.gd
++++ b/main_menu.gd
+@@ -19,15 +19,27 @@
+ 	_wire("VBox/SettingsBtn", _open_settings)
+ 	_wire("VBox/QuitBtn", func(): get_tree().quit())
+ 
+-	var best := get_node_or_null("BestTime") as Label
++	var best := get_node_or_null("StatsPanel/StatsVBox/BestLine") as Label
++	var last := get_node_or_null("StatsPanel/StatsVBox/LastLine") as Label
++	var life := get_node_or_null("StatsPanel/StatsVBox/LifetimeLine") as Label
++	var rec: Dictionary = SaveManager.get_level_record("tutorial")
+ 	if best:
+-		var rec: Dictionary = SaveManager.get_level_record("tutorial")
+ 		if rec.completed:
+-			best.text = "Tutorial  —  best %.2fs   score %d" % [rec.best_time, rec.best_score]
++			best.text = "Tutorial — best %.2fs  •  high score %d" % [rec.best_time, rec.best_score]
+ 		else:
+-			best.text = "Tutorial  —  not completed"
+-		var cont := get_node_or_null("VBox/ContinueBtn") as Button
+-		if cont: cont.disabled = not rec.completed
++			best.text = "Tutorial — not completed"
++	if last:
++		var lt: float = rec.get("last_time", 0.0)
++		var ls: int = int(rec.get("last_score", 0))
++		if lt > 0.0:
++			last.text = "Last run: %.2fs  •  %d pts  (run #%d)" % [lt, ls, int(rec.get("runs", 1))]
++		else:
++			last.text = "Last run: —"
++	if life:
++		var st: Dictionary = SaveManager.get_lifetime_stats()
++		life.text = "Lifetime: %d pts across %d runs" % [st.total_score, st.total_runs]
++	var cont := get_node_or_null("VBox/ContinueBtn") as Button
++	if cont: cont.disabled = not rec.completed
+ 
+ func _wire(path: String, cb: Callable) -> void:
+ 	var btn := get_node_or_null(path) as Button
+diff --git a/main_menu.tscn b/main_menu.tscn
+--- a/main_menu.tscn
++++ b/main_menu.tscn
+@@ -63,9 +63,37 @@
+ layout_mode = 2
+ text = "Quit"
+ 
+-[node name="BestTime" type="Label" parent="." unique_id=1131787975]
+-layout_mode = 0
+-offset_right = 40.0
+-offset_bottom = 23.0
+-text = "-"
+-vertical_alignment = 2
++[node name="StatsPanel" type="PanelContainer" parent="." unique_id=1131787975]
++layout_mode = 1
++anchors_preset = 2
++anchor_top = 1.0
++anchor_bottom = 1.0
++offset_left = 24.0
++offset_top = -170.0
++offset_right = 420.0
++offset_bottom = -24.0
++grow_vertical = 0
++
++[node name="StatsVBox" type="VBoxContainer" parent="StatsPanel"]
++layout_mode = 2
++
++[node name="StatsTitle" type="Label" parent="StatsPanel/StatsVBox"]
++layout_mode = 2
++text = "YOUR RUN HISTORY"
++theme_override_font_sizes/font_size = 18
++theme_override_colors/font_color = Color(1, 0.85, 0.25, 1)
++
++[node name="BestLine" type="Label" parent="StatsPanel/StatsVBox"]
++layout_mode = 2
++text = "Tutorial — not completed"
++theme_override_font_sizes/font_size = 16
++
++[node name="LastLine" type="Label" parent="StatsPanel/StatsVBox"]
++layout_mode = 2
++text = "Last run: —"
++theme_override_font_sizes/font_size = 16
++
++[node name="LifetimeLine" type="Label" parent="StatsPanel/StatsVBox"]
++layout_mode = 2
++text = "Lifetime: 0 pts across 0 runs"
++theme_override_font_sizes/font_size = 16
+diff --git a/player.gd b/player.gd
+--- a/player.gd
++++ b/player.gd
+@@ -46,6 +46,9 @@
+ var is_wall_running := false
+ var wall_normal := Vector3.ZERO
+ var wall_run_timer := 0.0
++var _wall_run_scored := false
++var _wall_disconnect_t := 999.0
++var _last_wall_rid: RID
+ var _coyote := 0.0
+ var _jump_buffer_t := 0.0
+ var _tilt_target := 0.0
+@@ -112,6 +115,9 @@
+ 	if on_floor:
+ 		_coyote = coyote_time
+ 		wall_run_timer = 0.0
++		_wall_run_scored = false
++		_wall_disconnect_t = 999.0
++		_last_wall_rid = RID()
+ 	else:
+ 		_coyote = max(_coyote - delta, 0.0)
+ 
+@@ -139,13 +145,18 @@
+ 
+ 	# Try to grab a ledge whenever airborne (and not wall-running)
+ 	if not on_floor and not is_wall_running and not is_hanging:
+-		_try_ledge_grab()
++		_try_ledge_grab(false)
++
++	# Active grab: press interact to snatch nearby ledges (works on ground too)
++	if Input.is_action_just_pressed("interact") and not is_hanging and _grab_cooldown <= 0.0:
++		_try_ledge_grab(true)
+ 
+ 	# Jump / vault / walljump
+ 	if _jump_buffer_t > 0.0:
+ 		if is_wall_running:
+ 			velocity = wall_normal * wall_jump_force + Vector3.UP * jump_force
+ 			is_wall_running = false
++			_wall_disconnect_t = 0.0
+ 			_jump_buffer_t = 0.0
+ 			GameState.report_move("walljump")
+ 		elif _coyote > 0.0:
+@@ -212,16 +223,26 @@
+ 
+ func _update_wall_run(delta: float) -> void:
+ 	var space := get_world_3d().direct_space_state
++	var hit_this_frame := false
+ 	for dir in [transform.basis.x, -transform.basis.x]:
+ 		var q := PhysicsRayQueryParameters3D.create(global_position, global_position + dir * 0.7)
+ 		q.exclude = [get_rid()]
+ 		var hit := space.intersect_ray(q)
+ 		if hit and Vector3(velocity.x, 0, velocity.z).length() > 3.0:
++			hit_this_frame = true
+ 			wall_normal = hit.normal
++			var new_wall: RID = hit.collider.get_rid() if hit.collider else RID()
++			# Score the first frame of a fresh wall-run, not every frame.
++			if not is_wall_running:
++				var is_fresh_wall: bool = (new_wall != _last_wall_rid) or (_wall_disconnect_t >= 0.35)
++				if is_fresh_wall and not _wall_run_scored:
++					_fov_kick = 6.0
++					GameState.report_move("wallrun")
++					_wall_run_scored = true
++					_last_wall_rid = new_wall
++				wall_run_timer = 0.0
+ 			is_wall_running = true
+-			if wall_run_timer < 0.05:
+-				_fov_kick = 6.0
+-				GameState.report_move("wallrun")
++			_wall_disconnect_t = 0.0
+ 			wall_run_timer += delta
+ 			if wall_run_timer > wall_run_max_time:
+ 				is_wall_running = false
+@@ -235,8 +256,14 @@
+ 			velocity.z = along.z * wall_run_speed
+ 			_tilt_target = -tilt_max_deg if wall_normal.dot(transform.basis.x) > 0 else tilt_max_deg
+ 			return
+-	is_wall_running = false
+-	_tilt_target = 0.0
++	if is_wall_running:
++		is_wall_running = false
++		_tilt_target = 0.0
++	if not hit_this_frame:
++		_wall_disconnect_t += delta
++		# After a long enough disconnect, allow a different scoring attempt.
++		if _wall_disconnect_t >= 0.35:
++			_wall_run_scored = false
+ 
+ func _try_vault() -> bool:
+ 	var space := get_world_3d().direct_space_state
+@@ -265,68 +292,110 @@
+ 	return true
+ 
+ # ---------------- LEDGE HANG ----------------
+-func _try_ledge_grab() -> bool:
++func _try_ledge_grab(force: bool = false) -> bool:
+ 	if _grab_cooldown > 0.0:
+ 		return false
+-	if velocity.y > 8.0:
++	if not force and velocity.y > 8.0:
+ 		return false
++
+ 	var space := get_world_3d().direct_space_state
+ 	var forward := -transform.basis.z
+-
+-	var high_from := global_position + Vector3.UP * hang_reach_height
+-	var q_high := PhysicsRayQueryParameters3D.create(high_from, high_from + forward * 0.9)
+-	q_high.exclude = [get_rid()]
+-	if not space.intersect_ray(q_high).is_empty():
+-		return false
+-
+-	var chest_from := global_position + Vector3.UP * (hang_reach_height - 0.5)
+-	var q_chest := PhysicsRayQueryParameters3D.create(chest_from, chest_from + forward * 0.9)
+-	q_chest.exclude = [get_rid()]
+-	var chest_hit := space.intersect_ray(q_chest)
+-	if chest_hit.is_empty():
+-		return false
+-
+-	var down_from := high_from + forward * 0.7
+-	var q_down := PhysicsRayQueryParameters3D.create(down_from, down_from + Vector3.DOWN * 0.8)
+-	q_down.exclude = [get_rid()]
+-	var top_hit := space.intersect_ray(q_down)
+-	if top_hit.is_empty():
+-		return false
+-	if (top_hit.normal as Vector3).dot(Vector3.UP) < 0.7:
+-		return false
+-
+-	var ledge_top: Vector3 = top_hit.position
+-	var n: Vector3 = chest_hit.normal
+-	_hang_normal = n
+-	is_hanging = true
+-	velocity = Vector3.ZERO
+-	var head_local_y := 0.7
+-	global_position = Vector3(
+-		ledge_top.x + n.x * hang_grip_offset,
+-		ledge_top.y - hang_head_below_ledge - head_local_y,
+-		ledge_top.z + n.z * hang_grip_offset
+-	)
+-	var look_dir := -Vector3(n.x, 0, n.z).normalized()
+-	if look_dir.length() > 0.01:
+-		rotation.y = atan2(look_dir.x, look_dir.z) + PI
+-	GameState.report_move("ledge_grab")
+-	return true
++	var head_y: float = global_position.y + head.position.y
++
++	# Sweep several candidate ledge heights so short obstacles (like slide boxes)
++	# and tall ledges are both reachable. Values are relative to head height.
++	var reach_offsets: Array[float] = [1.2, 0.8, 0.4, 0.0, -0.3]
++	for off in reach_offsets:
++		var ledge_y: float = head_y + off
++
++		# 1) Chest ray: must hit a roughly vertical wall face.
++		var chest_from := Vector3(global_position.x, ledge_y - 0.25, global_position.z)
++		var q_chest := PhysicsRayQueryParameters3D.create(chest_from, chest_from + forward * 0.9)
++		q_chest.exclude = [get_rid()]
++		var chest_hit := space.intersect_ray(q_chest)
++		if chest_hit.is_empty():
++			continue
++		if absf((chest_hit.normal as Vector3).dot(Vector3.UP)) > 0.4:
++			continue # Surface too sloped to be a wall.
++
++		# 2) High ray: just above the candidate ledge must be clear.
++		var high_from := Vector3(global_position.x, ledge_y + 0.25, global_position.z)
++		var q_high := PhysicsRayQueryParameters3D.create(high_from, high_from + forward * 0.9)
++		q_high.exclude = [get_rid()]
++		if not space.intersect_ray(q_high).is_empty():
++			continue
++
++		# 3) Down ray from above and forward: find the ledge top.
++		var down_from := high_from + forward * 0.7
++		var q_down := PhysicsRayQueryParameters3D.create(down_from, down_from + Vector3.DOWN * 0.9)
++		q_down.exclude = [get_rid()]
++		var top_hit := space.intersect_ray(q_down)
++		if top_hit.is_empty():
++			continue
++		if (top_hit.normal as Vector3).dot(Vector3.UP) < 0.6:
++			continue
++
++		var ledge_top: Vector3 = top_hit.position
++		# Sanity: ledge must be near our head, not a step or a ceiling.
++		var dy: float = ledge_top.y - head_y
++		if dy > 1.5 or dy < -0.5:
++			continue
++
++		var n: Vector3 = chest_hit.normal
++		_hang_normal = n
++		is_hanging = true
++		velocity = Vector3.ZERO
++		global_position = Vector3(
++			ledge_top.x + n.x * hang_grip_offset,
++			ledge_top.y - hang_head_below_ledge - head.position.y,
++			ledge_top.z + n.z * hang_grip_offset
++		)
++		var look_dir := -Vector3(n.x, 0, n.z).normalized()
++		if look_dir.length() > 0.01:
++			rotation.y = atan2(look_dir.x, look_dir.z) + PI
++		GameState.report_move("ledge_grab")
++		return true
++	return false
+ 
+ func _process_hang(delta: float) -> void:
+ 	velocity = Vector3.ZERO
+ 	if _hang_climbing:
+ 		return
+-	if Input.is_action_just_pressed("jump") or Input.is_action_just_pressed("move_forward"):
++
++	var side := Input.get_action_strength("move_right") - Input.get_action_strength("move_left")
++	# Jump + strafe = side eject. Plain jump or W = climb up.
++	if Input.is_action_just_pressed("jump"):
++		if absf(side) > 0.3:
++			_eject_side(signf(side))
++		else:
++			_climb_up()
++		return
++	if Input.is_action_just_pressed("move_forward"):
+ 		_climb_up()
+ 		return
+ 	if Input.is_action_just_pressed("slide") or Input.is_action_just_pressed("move_backward"):
+ 		_drop_hang()
+ 		return
+-	var side := Input.get_action_strength("move_left") - Input.get_action_strength("move_right")
+-	if abs(side) > 0.1:
+-		var move_vec := _hang_normal.cross(Vector3.UP).normalized() * side * shimmy_speed
++
++	# Shimmy along the ledge in the player's facing frame.
++	if absf(side) > 0.1:
++		var along := _hang_normal.cross(Vector3.UP).normalized()
++		if along.dot(transform.basis.x) < 0.0:
++			along = -along
++		var move_vec := along * side * shimmy_speed
+ 		if _wall_still_there(move_vec * delta):
+ 			global_position += move_vec * delta
++
++func _eject_side(dir: float) -> void:
++	is_hanging = false
++	_hang_climbing = false
++	_grab_cooldown = 0.45
++	var along := _hang_normal.cross(Vector3.UP).normalized()
++	if along.dot(transform.basis.x) < 0.0:
++		along = -along
++	velocity = along * dir * 7.5 + _hang_normal * 2.5 + Vector3.UP * (jump_force * 0.85)
++	GameState.report_move("wall_eject")
++	AudioManager.sfx("jump")
+ 
+ func _wall_still_there(offset: Vector3) -> bool:
+ 	var space := get_world_3d().direct_space_state
+diff --git a/scripts/autoload/game_state.gd b/scripts/autoload/game_state.gd
+--- a/scripts/autoload/game_state.gd
++++ b/scripts/autoload/game_state.gd
+@@ -16,6 +16,7 @@
+ 	"mantle":      75,
+ 	"wallrun":    100,   # per entry, not per second
+ 	"walljump":   120,
++	"wall_eject":  110,
+ 	"ledge_grab":  80,
+ 	"ledge_climb": 60,
+ 	"shimmy":       5,
+diff --git a/scripts/autoload/save_manager.gd b/scripts/autoload/save_manager.gd
+--- a/scripts/autoload/save_manager.gd
++++ b/scripts/autoload/save_manager.gd
+@@ -18,10 +18,13 @@
+ var data: Dictionary = {
+ 	"version": 1,
+ 	"unlocked_moves": ["run", "jump", "sprint", "slide"],
+-	"levels": {},   # { "tutorial": {"completed": true, "best_time": 42.1, "best_score": 1200} }
++	"levels": {},   # { "tutorial": {"completed": true, "best_time": 42.1, "best_score": 1200,
++														 #  "last_time": 44.0, "last_score": 980, "runs": 3} }
+ 	"settings": DEFAULT_SETTINGS.duplicate(),
+ 	"stats": {
+ 		"total_playtime": 0.0,
++		"total_score": 0,
++		"total_runs": 0,
+ 		"moves_performed": {},   # { "vault_right": 12, "wallrun": 7, ... }
+ 	},
+ }
+@@ -68,19 +71,44 @@
+ 	if time < 2.0:
+ 		return {"new_best_time": false, "new_best_score": false, "rejected": true}
+ 	var lv: Dictionary = data.levels.get(level_id, {
+-		"completed": false, "best_time": 99999.0, "best_score": 0
++		"completed": false, "best_time": 99999.0, "best_score": 0,
++		"last_time": 0.0, "last_score": 0, "runs": 0
+ 	})
++	# Backfill newer keys for older saves.
++	if not lv.has("last_time"): lv.last_time = 0.0
++	if not lv.has("last_score"): lv.last_score = 0
++	if not lv.has("runs"): lv.runs = 0
++
+ 	var new_time = time < lv.best_time
+ 	var new_score = score > lv.best_score
+ 	lv.completed = true
+-	if new_time:  lv.best_time = time
++	lv.last_time = time
++	lv.last_score = score
++	lv.runs = int(lv.runs) + 1
++	if new_time: lv.best_time = time
+ 	if new_score: lv.best_score = score
+ 	data.levels[level_id] = lv
++
++	# Lifetime stats.
++	data.stats.total_score = int(data.stats.get("total_score", 0)) + score
++	data.stats.total_runs = int(data.stats.get("total_runs", 0)) + 1
++	data.stats.total_playtime = float(data.stats.get("total_playtime", 0.0)) + time
+ 	save()
+ 	return {"new_best_time": new_time, "new_best_score": new_score}
+ 
+ func get_level_record(level_id: String) -> Dictionary:
+-	return data.levels.get(level_id, {"completed": false, "best_time": 0.0, "best_score": 0})
++	return data.levels.get(level_id, {
++		"completed": false, "best_time": 0.0, "best_score": 0,
++		"last_time": 0.0, "last_score": 0, "runs": 0
++	})
++
++func get_lifetime_stats() -> Dictionary:
++	var st: Dictionary = data.stats
++	return {
++		"total_score": int(st.get("total_score", 0)),
++		"total_runs": int(st.get("total_runs", 0)),
++		"total_playtime": float(st.get("total_playtime", 0.0)),
++	}
+ 
+ func count_move(move_id: String) -> void:
+ 	var m: Dictionary = data.stats.moves_performed

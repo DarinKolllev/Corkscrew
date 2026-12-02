@@ -63,9 +63,37 @@ text = "Settings"
 layout_mode = 2
 text = "Quit"
 
-[node name="BestTime" type="Label" parent="." unique_id=1131787975]
-layout_mode = 0
-offset_right = 40.0
-offset_bottom = 23.0
-text = "-"
-vertical_alignment = 2
+[node name="StatsPanel" type="PanelContainer" parent="." unique_id=1131787975]
+layout_mode = 1
+anchors_preset = 2
+anchor_top = 1.0
+anchor_bottom = 1.0
+offset_left = 24.0
+offset_top = -170.0
+offset_right = 420.0
+offset_bottom = -24.0
+grow_vertical = 0
+
+[node name="StatsVBox" type="VBoxContainer" parent="StatsPanel"]
+layout_mode = 2
+
+[node name="StatsTitle" type="Label" parent="StatsPanel/StatsVBox"]
+layout_mode = 2
+text = "YOUR RUN HISTORY"
+theme_override_font_sizes/font_size = 18
+theme_override_colors/font_color = Color(1, 0.85, 0.25, 1)
+
+[node name="BestLine" type="Label" parent="StatsPanel/StatsVBox"]
+layout_mode = 2
+text = "Tutorial — not completed"
+theme_override_font_sizes/font_size = 16
+
+[node name="LastLine" type="Label" parent="StatsPanel/StatsVBox"]
+layout_mode = 2
+text = "Last run: —"
+theme_override_font_sizes/font_size = 16
+
+[node name="LifetimeLine" type="Label" parent="StatsPanel/StatsVBox"]
+layout_mode = 2
+text = "Lifetime: 0 pts across 0 runs"
+theme_override_font_sizes/font_size = 16

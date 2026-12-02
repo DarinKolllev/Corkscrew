@@ -16,6 +16,7 @@ const MOVE_POINTS := {
 	"mantle":      75,
 	"wallrun":    100,   # per entry, not per second
 	"walljump":   120,
+	"wall_eject":  110,
 	"ledge_grab":  80,
 	"ledge_climb": 60,
 	"shimmy":       5,

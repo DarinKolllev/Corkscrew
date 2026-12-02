@@ -46,6 +46,9 @@ var slide_timer := 0.0
 var is_wall_running := false
 var wall_normal := Vector3.ZERO
 var wall_run_timer := 0.0
+var _wall_run_scored := false
+var _wall_disconnect_t := 999.0
+var _last_wall_rid: int = 0
 var _coyote := 0.0
 var _jump_buffer_t := 0.0
 var _tilt_target := 0.0
@@ -112,6 +115,9 @@ func _physics_process(delta: float) -> void:
 	if on_floor:
 		_coyote = coyote_time
 		wall_run_timer = 0.0
+		_wall_run_scored = false
+		_wall_disconnect_t = 999.0
+		_last_wall_rid = 0
 	else:
 		_coyote = max(_coyote - delta, 0.0)
 
@@ -139,13 +145,18 @@ func _physics_process(delta: float) -> void:
 
 	# Try to grab a ledge whenever airborne (and not wall-running)
 	if not on_floor and not is_wall_running and not is_hanging:
-		_try_ledge_grab()
+		_try_ledge_grab(false)
+
+	# Active grab: press interact to snatch nearby ledges (works on ground too)
+	if Input.is_action_just_pressed("interact") and not is_hanging and _grab_cooldown <= 0.0:
+		_try_ledge_grab(true)
 
 	# Jump / vault / walljump
 	if _jump_buffer_t > 0.0:
 		if is_wall_running:
 			velocity = wall_normal * wall_jump_force + Vector3.UP * jump_force
 			is_wall_running = false
+			_wall_disconnect_t = 0.0
 			_jump_buffer_t = 0.0
 			GameState.report_move("walljump")
 		elif _coyote > 0.0:
@@ -212,16 +223,26 @@ func _end_slide() -> void:
 
 func _update_wall_run(delta: float) -> void:
 	var space := get_world_3d().direct_space_state
+	var hit_this_frame := false
 	for dir in [transform.basis.x, -transform.basis.x]:
 		var q := PhysicsRayQueryParameters3D.create(global_position, global_position + dir * 0.7)
 		q.exclude = [get_rid()]
 		var hit := space.intersect_ray(q)
 		if hit and Vector3(velocity.x, 0, velocity.z).length() > 3.0:
+			hit_this_frame = true
 			wall_normal = hit.normal
+			var new_wall: int = hit.collider.get_instance_id() if hit.collider else 0
+			# Score the first frame of a fresh wall-run, not every frame.
+			if not is_wall_running:
+				var is_fresh_wall: bool = (new_wall != _last_wall_rid) or (_wall_disconnect_t >= 0.35)
+				if is_fresh_wall and not _wall_run_scored:
+					_fov_kick = 6.0
+					GameState.report_move("wallrun")
+					_wall_run_scored = true
+					_last_wall_rid = new_wall
+				wall_run_timer = 0.0
 			is_wall_running = true
-			if wall_run_timer < 0.05:
-				_fov_kick = 6.0
-				GameState.report_move("wallrun")
+			_wall_disconnect_t = 0.0
 			wall_run_timer += delta
 			if wall_run_timer > wall_run_max_time:
 				is_wall_running = false
@@ -235,8 +256,14 @@ func _update_wall_run(delta: float) -> void:
 			velocity.z = along.z * wall_run_speed
 			_tilt_target = -tilt_max_deg if wall_normal.dot(transform.basis.x) > 0 else tilt_max_deg
 			return
-	is_wall_running = false
-	_tilt_target = 0.0
+	if is_wall_running:
+		is_wall_running = false
+		_tilt_target = 0.0
+	if not hit_this_frame:
+		_wall_disconnect_t += delta
+		# After a long enough disconnect, allow a different scoring attempt.
+		if _wall_disconnect_t >= 0.35:
+			_wall_run_scored = false
 
 func _try_vault() -> bool:
 	var space := get_world_3d().direct_space_state
@@ -265,68 +292,110 @@ func _try_vault() -> bool:
 	return true
 
 # ---------------- LEDGE HANG ----------------
-func _try_ledge_grab() -> bool:
+func _try_ledge_grab(force: bool = false) -> bool:
 	if _grab_cooldown > 0.0:
 		return false
-	if velocity.y > 8.0:
+	if not force and velocity.y > 8.0:
 		return false
+
 	var space := get_world_3d().direct_space_state
 	var forward := -transform.basis.z
+	var head_y: float = global_position.y + head.position.y
 
-	var high_from := global_position + Vector3.UP * hang_reach_height
-	var q_high := PhysicsRayQueryParameters3D.create(high_from, high_from + forward * 0.9)
-	q_high.exclude = [get_rid()]
-	if not space.intersect_ray(q_high).is_empty():
-		return false
+	# Sweep several candidate ledge heights so short obstacles (like slide boxes)
+	# and tall ledges are both reachable. Values are relative to head height.
+	var reach_offsets: Array[float] = [1.2, 0.8, 0.4, 0.0, -0.3]
+	for off in reach_offsets:
+		var ledge_y: float = head_y + off
 
-	var chest_from := global_position + Vector3.UP * (hang_reach_height - 0.5)
-	var q_chest := PhysicsRayQueryParameters3D.create(chest_from, chest_from + forward * 0.9)
-	q_chest.exclude = [get_rid()]
-	var chest_hit := space.intersect_ray(q_chest)
-	if chest_hit.is_empty():
-		return false
+		# 1) Chest ray: must hit a roughly vertical wall face.
+		var chest_from := Vector3(global_position.x, ledge_y - 0.25, global_position.z)
+		var q_chest := PhysicsRayQueryParameters3D.create(chest_from, chest_from + forward * 0.9)
+		q_chest.exclude = [get_rid()]
+		var chest_hit := space.intersect_ray(q_chest)
+		if chest_hit.is_empty():
+			continue
+		if absf((chest_hit.normal as Vector3).dot(Vector3.UP)) > 0.4:
+			continue # Surface too sloped to be a wall.
 
-	var down_from := high_from + forward * 0.7
-	var q_down := PhysicsRayQueryParameters3D.create(down_from, down_from + Vector3.DOWN * 0.8)
-	q_down.exclude = [get_rid()]
-	var top_hit := space.intersect_ray(q_down)
-	if top_hit.is_empty():
-		return false
-	if (top_hit.normal as Vector3).dot(Vector3.UP) < 0.7:
-		return false
+		# 2) High ray: just above the candidate ledge must be clear.
+		var high_from := Vector3(global_position.x, ledge_y + 0.25, global_position.z)
+		var q_high := PhysicsRayQueryParameters3D.create(high_from, high_from + forward * 0.9)
+		q_high.exclude = [get_rid()]
+		if not space.intersect_ray(q_high).is_empty():
+			continue
 
-	var ledge_top: Vector3 = top_hit.position
-	var n: Vector3 = chest_hit.normal
-	_hang_normal = n
-	is_hanging = true
-	velocity = Vector3.ZERO
-	var head_local_y := 0.7
-	global_position = Vector3(
-		ledge_top.x + n.x * hang_grip_offset,
-		ledge_top.y - hang_head_below_ledge - head_local_y,
-		ledge_top.z + n.z * hang_grip_offset
-	)
-	var look_dir := -Vector3(n.x, 0, n.z).normalized()
-	if look_dir.length() > 0.01:
-		rotation.y = atan2(look_dir.x, look_dir.z) + PI
-	GameState.report_move("ledge_grab")
-	return true
+		# 3) Down ray from above and forward: find the ledge top.
+		var down_from := high_from + forward * 0.7
+		var q_down := PhysicsRayQueryParameters3D.create(down_from, down_from + Vector3.DOWN * 0.9)
+		q_down.exclude = [get_rid()]
+		var top_hit := space.intersect_ray(q_down)
+		if top_hit.is_empty():
+			continue
+		if (top_hit.normal as Vector3).dot(Vector3.UP) < 0.6:
+			continue
+
+		var ledge_top: Vector3 = top_hit.position
+		# Sanity: ledge must be near our head, not a step or a ceiling.
+		var dy: float = ledge_top.y - head_y
+		if dy > 1.5 or dy < -0.5:
+			continue
+
+		var n: Vector3 = chest_hit.normal
+		_hang_normal = n
+		is_hanging = true
+		velocity = Vector3.ZERO
+		global_position = Vector3(
+			ledge_top.x + n.x * hang_grip_offset,
+			ledge_top.y - hang_head_below_ledge - head.position.y,
+			ledge_top.z + n.z * hang_grip_offset
+		)
+		var look_dir := -Vector3(n.x, 0, n.z).normalized()
+		if look_dir.length() > 0.01:
+			rotation.y = atan2(look_dir.x, look_dir.z) + PI
+		GameState.report_move("ledge_grab")
+		return true
+	return false
 
 func _process_hang(delta: float) -> void:
 	velocity = Vector3.ZERO
 	if _hang_climbing:
 		return
-	if Input.is_action_just_pressed("jump") or Input.is_action_just_pressed("move_forward"):
+
+	var side := Input.get_action_strength("move_right") - Input.get_action_strength("move_left")
+	# Jump + strafe = side eject. Plain jump or W = climb up.
+	if Input.is_action_just_pressed("jump"):
+		if absf(side) > 0.3:
+			_eject_side(signf(side))
+		else:
+			_climb_up()
+		return
+	if Input.is_action_just_pressed("move_forward"):
 		_climb_up()
 		return
 	if Input.is_action_just_pressed("slide") or Input.is_action_just_pressed("move_backward"):
 		_drop_hang()
 		return
-	var side := Input.get_action_strength("move_left") - Input.get_action_strength("move_right")
-	if abs(side) > 0.1:
-		var move_vec := _hang_normal.cross(Vector3.UP).normalized() * side * shimmy_speed
+
+	# Shimmy along the ledge in the player's facing frame.
+	if absf(side) > 0.1:
+		var along := _hang_normal.cross(Vector3.UP).normalized()
+		if along.dot(transform.basis.x) < 0.0:
+			along = -along
+		var move_vec := along * side * shimmy_speed
 		if _wall_still_there(move_vec * delta):
 			global_position += move_vec * delta
+
+func _eject_side(dir: float) -> void:
+	is_hanging = false
+	_hang_climbing = false
+	_grab_cooldown = 0.45
+	var along := _hang_normal.cross(Vector3.UP).normalized()
+	if along.dot(transform.basis.x) < 0.0:
+		along = -along
+	velocity = along * dir * 7.5 + _hang_normal * 2.5 + Vector3.UP * (jump_force * 0.85)
+	GameState.report_move("wall_eject")
+	AudioManager.sfx("jump")
 
 func _wall_still_there(offset: Vector3) -> bool:
 	var space := get_world_3d().direct_space_state
